@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -95,7 +96,14 @@ type link struct {
 
 func (l *link) send(m message) error {
 	b, err := json.Marshal(m)
-	if err != nil || len(b) > 8192 || l.dc.BufferedAmount() > 512<<10 || l.dc.Send(b) != nil {
+	if err != nil {
+		return errLink
+	}
+	return l.sendBytes(b)
+}
+
+func (l *link) sendBytes(b []byte) error {
+	if len(b) > 8192 || l.dc.BufferedAmount() > 512<<10 || l.dc.Send(b) != nil {
 		return errLink
 	}
 	return nil
@@ -174,7 +182,10 @@ func (n network) pair(parent context.Context, host bool, code string, report fun
 	})
 	dc.OnMessage(func(d webrtc.DataChannelMessage) {
 		var m message
-		if len(d.Data) > 8192 || json.Unmarshal(d.Data, &m) != nil {
+		// A zero prefix distinguishes song bytes from JSON control messages.
+		if len(d.Data) > 5 && len(d.Data) <= 8192 && d.Data[0] == 0 {
+			m = message{Kind: "chunk", Seq: binary.BigEndian.Uint32(d.Data[1:5]), data: d.Data[5:]}
+		} else if len(d.Data) > 8192 || json.Unmarshal(d.Data, &m) != nil {
 			l.fail()
 			return
 		}

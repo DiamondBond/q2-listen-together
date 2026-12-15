@@ -103,7 +103,7 @@ func (a *app) device(req q2spot.Request) reply {
 			s.cancel()
 		}
 		return reply{Message: "Leaving room"}
-	case "compare", "current", "pick", "toggle":
+	case "compare", "current", "pick", "toggle", "send", "accept", "cancel":
 		if s == nil {
 			return reply{Message: "Room closed"}
 		}
@@ -119,7 +119,12 @@ func (a *app) device(req q2spot.Request) reply {
 		if !s.connected {
 			return reply{Message: "Still connecting"}
 		}
-		if op != "compare" && (!s.host || s.busy) {
+		if op == "send" || op == "accept" || op == "cancel" {
+			if s.offer.stage == "" || (op != "cancel" && op != s.offer.stage) || req.Arg(0) != s.offer.key {
+				return reply{Message: "Offer changed"}
+			}
+			op += ":" + s.offer.key
+		} else if op != "compare" && (!s.host || s.busy) {
 			return reply{Message: "Wait for the song check"}
 		}
 		select {
@@ -177,7 +182,30 @@ func (s *session) menu() reply {
 		role = "Listening together"
 	}
 	rows := []row{info(role, s.status)}
-	if s.host && s.playing {
+	if f := s.offer; f.stage != "" {
+		button := func(op, label, detail string) row {
+			item := action(op, label, detail)
+			item.Context = f.key
+			return item
+		}
+		if f.name != "" {
+			size := fmt.Sprintf("%d KiB", (f.size+1023)/1024)
+			if f.size >= 1<<20 {
+				size = fmt.Sprintf("%.1f MiB", float64(f.size)/(1<<20))
+			}
+			rows = append(rows, info(f.name, size))
+		}
+		cancel := "Cancel transfer"
+		switch f.stage {
+		case "send":
+			rows = append(rows, button("send", "Send song", "Offer a copy to your friend"))
+			cancel = "Skip this song"
+		case "accept":
+			rows = append(rows, button("accept", "Save and play", "Save to Music/ListenTogether"))
+			cancel = "Decline"
+		}
+		rows = append(rows, button("cancel", cancel, "Stay in the room"))
+	} else if s.host && s.playing {
 		rows = append(rows, action("toggle", "Play / Pause", "Control both players"))
 	} else if s.host && !s.busy {
 		rows = append(rows, action("current", "Play current song", "Start from the beginning on both Q2s"))

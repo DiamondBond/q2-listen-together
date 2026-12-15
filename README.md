@@ -17,6 +17,16 @@ Use Q2 Pod with the `player` and `field` card app capabilities on both devices. 
 
 The app holds Wi-Fi and standby while pairing or connected. Leaving the menu keeps the room open. After a disconnect, create a fresh room.
 
+## Send a missing song
+
+Update both Q2s to **0.2.0 or later**. Choose a song in Q2 Pod, pause it, return to the room and choose **Play current song**. If your friend already has an identical copy, including tags and artwork, playback starts directly.
+
+1. When no identical copy is found, the host can choose **Send song**. This shows the guest the filename and size. Only offer music you have permission to share.
+2. The guest chooses **Save and play** or **Decline**. Accept files only from someone you trust. The guest keeps the entire file, including its embedded tags and artwork, in `Music/ListenTogether/`. If the name is taken, the app adds a number.
+3. Both players show progress. The guest checks the size and SHA-256 digest as the file arrives. The players wait for the complete, verified copy before they start together. A slow connection makes the initial wait longer. Playback uses the local files.
+
+Either player can cancel. A cancelled or disconnected transfer removes the partial download. To retry, offer the song again from the beginning. On a power loss a hidden `.part` file can remain in the destination folder. The app skips these files. Transfers support a single music file under 4 GiB with a card-safe filename up to 240 bytes. Leave at least 1 MiB free beyond the file size.
+
 ## Matching
 
 The file must match byte for byte, including embedded art and tags. Different encodings or tag edits produce different hashes. The players skip hidden folders, links, playlists and non-music files. The scan covers up to 30,000 music files per card. CUE segments and streaming sources are outside the player interface used here.
@@ -27,7 +37,7 @@ The full comparison starts after both people opt in. First the players compare k
 
 - The code is generated on the host. The first character selects a public relay topic. The players use [CPace](https://pkg.go.dev/github.com/mendsec/cpace) to check the code and derive fresh keys for AES-256-GCM encryption and song comparison. The four remaining characters have no public verifier. A room allows one exchange. A typo or two pairs using the same topic at once may require a fresh code. Both players dial five public Nostr relays in parallel. One common relay that accepts subscriptions and writes is sufficient. The app signs ephemeral events with throwaway keys using [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md). The encrypted offer and answer carry the WebRTC session descriptions, including network candidates.
 - Relays can see the IP address connecting to them, the room topic and public key exchange, event timing and encrypted content. They may log those. STUN servers also see the requesting address. The two players learn each other’s network addresses. Only share the code with someone you trust.
-- The players close relay connections when the direct WebRTC data channel opens. Only control messages and matching information go over that channel. Audio, paths, tags and the local cache stay on the card. Comparison uses room-specific HMAC-SHA-256 tokens. A peer can infer counts and test guesses for content it knows. Playing a single song discloses its byte count and a token for that song to the guest.
+- The players close relay connections when the direct WebRTC data channel opens. Normal playback and comparison exchange control messages and matching information. **Send song** shares the filename with the guest. Only after **Save and play** does the host send the file over the same encrypted direct channel. Directory paths and the hash cache stay local. Comparison uses room-specific HMAC-SHA-256 tokens. A peer can infer counts and test guesses for content it knows. Playing a single song discloses its byte count and a token for that song to the guest.
 - After **Code accepted**, each Q2 gives the connection 20 seconds. You can see whether it is finding addresses, waiting for the host, testing the direct link or securing it. If the room times out before the code is accepted, check both clocks, Wi-Fi and the code.
 - The host estimates the difference between the players’ monotonic clocks with round trips and schedules a future start on both. Q2 Pod exposes elapsed time and seeking in whole seconds. The guest corrects differences of two seconds or more during playback and follows a paused position to the second. Decoder startup and output latency, especially Bluetooth, can still cause an audible offset.
 

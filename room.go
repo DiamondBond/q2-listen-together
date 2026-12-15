@@ -10,10 +10,13 @@ import (
 	"time"
 )
 
-// Only tokens, sizes and timing cross this channel. No paths, titles,
-// audio, or strings to pass to the firmware's command interface.
+// Only an explicit offer carries a basename. File chunks are binary and
+// never decoded as commands. Paths and playback commands are always local.
 type message struct {
 	Kind    string
+	data    []byte
+	Copy    bool     `json:",omitempty"`
+	Name    string   `json:",omitempty"`
 	IDs     []string `json:",omitempty"`
 	ID      string   `json:",omitempty"`
 	Size    int64    `json:",omitempty"`
@@ -37,6 +40,7 @@ type session struct {
 	connected, opted, requested, busy, playing bool
 	shared                                     []choice
 	linkBy                                     time.Time
+	offer                                      fileOffer
 }
 
 func (s *session) note(text string) {
@@ -67,6 +71,7 @@ type room struct {
 	pingAt, offset, roundTrip int64
 	synced                    bool
 	// One selection is in flight at a time. Seq excludes stale replies.
+	xfer       transfer
 	seq        uint32
 	target     verified
 	checked    chan verified
@@ -110,6 +115,7 @@ func (r *room) loop() error {
 		}
 	}
 	defer func() {
+		r.closeTransfer()
 		if r.active {
 			r.pauseLocal()
 		}
@@ -150,7 +156,9 @@ func (r *room) loop() error {
 					r.beginScan()
 				}
 			default:
-				if r.host && r.deadline == nil {
+				if r.offer.stage != "" && (act == "cancel:"+r.offer.key || act == r.offer.stage+":"+r.offer.key) {
+					err = r.transferAction(act == "cancel:"+r.offer.key)
+				} else if r.host && (r.deadline == nil || r.offer.stage == "send") {
 					err = r.selectSong(act)
 				}
 			}
@@ -186,13 +194,16 @@ func (r *room) loop() error {
 			}
 		case v := <-r.checked:
 			r.checked = nil
-			if v.id == "" {
+			if v.id == "" && !r.host && r.target.id != "" {
+				r.showOffer("wait", "", "No identical copy found")
+				err = r.send(message{Kind: "need", Seq: r.seq})
+			} else if v.id == "" {
 				err = r.end("No identical copy found", "missing")
 			} else {
 				r.target = v
 				if r.host {
 					r.note("Checking your friend's copy")
-					err = r.send(message{Kind: "prepare", Seq: r.seq, ID: v.id, Size: v.song.size})
+					err = r.send(message{Kind: "prepare", Seq: r.seq, ID: v.id, Size: v.song.size, Copy: canOffer(v.song)})
 				} else {
 					r.note("Song verified")
 					err = r.send(message{Kind: "ready", Seq: r.seq, ID: v.id})
@@ -216,7 +227,11 @@ func (r *room) loop() error {
 				r.sent = time.Time{}
 			}
 		case <-r.deadline:
-			err = r.end("Song check timed out", "failed")
+			if r.offer.stage != "" {
+				err = r.end("Transfer timed out", "cancel")
+			} else {
+				err = r.end("Song check timed out", "failed")
+			}
 		case now := <-tick.C:
 			if now.Sub(lastPacket) > 15*time.Second {
 				return errLink
@@ -349,9 +364,22 @@ func (r *room) receive(m message) error {
 		if s.path == "" {
 			s, _ = inspect(r.root, r.read().path)
 		}
+		if m.Copy && m.Size <= maxCopySize {
+			r.target = verified{song{size: m.Size}, m.ID}
+		}
 		r.check(s, m.Size, m.ID)
+	case "need", "offer", "accept", "received", "chunk", "cancel":
+		if m.Seq == r.seq {
+			return r.transferMessage(m)
+		}
 	case "ready":
 		if r.host && r.deadline != nil && r.start == nil && m.Seq == r.seq && m.ID != "" && m.ID == r.target.id {
+			if r.offer.stage != "" {
+				if r.offer.stage != "sending" || r.xfer.pos != r.target.song.size {
+					return nil
+				}
+				r.copied()
+			}
 			if !r.synced {
 				return r.end("Waiting for the connection", "failed")
 			}
@@ -361,7 +389,7 @@ func (r *room) receive(m message) error {
 			return r.send(message{Kind: "start", Seq: r.seq, At: start + r.offset})
 		}
 	case "start":
-		if !r.host && r.deadline != nil && r.start == nil && m.Seq == r.seq && r.target.id != "" {
+		if !r.host && r.deadline != nil && r.start == nil && m.Seq == r.seq && r.target.song.path != "" {
 			delay := m.At - r.now()
 			if delay < 0 || delay > 6500 {
 				return r.end("Connection too slow", "failed")
@@ -403,7 +431,7 @@ func (r *room) selectSong(id string) error {
 	} else if !ok || !r.remote[id] {
 		return nil
 	}
-	if r.active {
+	if r.active || r.offer.stage != "" {
 		if err := r.end("Choosing another song", "ended"); err != nil {
 			return err
 		}
@@ -453,6 +481,7 @@ func (r *room) pauseLocal() {
 }
 
 func (r *room) reset() {
+	r.closeTransfer()
 	if r.abortCheck != nil {
 		r.abortCheck()
 	}
