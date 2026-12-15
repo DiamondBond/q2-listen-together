@@ -1,0 +1,44 @@
+# Listen Together
+
+Play a song with one friend on two Shanling Q2 players. Each Q2 plays its own file. You can be on different Wi-Fi networks. The players use a room code to find each other, then talk directly. There is no account or Q2 server.
+
+## Install
+
+Use Q2 Pod with the `player` and `field` card app capabilities on both devices. Install **Listen Together** from **Library → App Store** or unzip [listen-together.zip](https://github.com/DiamondBond/q2-listen-together/releases/latest/download/listen-together.zip) at the root of each card. Keep the leading dot in `.listen-together/`. Connect both players to Wi-Fi, check the time and date, and connect headphones or another output.
+
+## Listen
+
+1. Open **Library → Apps → Listen Together**. One person chooses **Create room** and shares the 20 digits privately. The invitation lasts three minutes.
+2. The other person picks **Join with code** and enters the digits. Spaces and hyphens are optional. Joining allows the host to start a matching song on your player.
+3. To find songs in common, choose **Compare cards** on one Q2 and **Accept card comparison** on the other. Open **Shared songs** on either Q2. Matches appear as the scan runs, under the names on your own card. The host chooses a song.
+4. To skip the comparison, the host can select a local song in Q2 Pod, pause it and return to the room. **Play current song** looks for an identical copy on the other Q2, even under another name.
+
+**Starting a shared song replaces both playback queues with that one song and starts at the beginning.** The host can use **Play / Pause**, the side button or Now Playing’s scrub control. Volume stays independent. To change songs, the host picks another from Shared songs. Changing to a different song outside the app ends sync for the previous song. **Leave room** ends the connection and pauses the shared song if it is still playing.
+
+The app holds Wi-Fi and standby while pairing or connected. Leaving the menu keeps the room open. After a disconnect, create a fresh room.
+
+## Matching
+
+The file must match byte for byte, including embedded art and tags. Different encodings or tag edits produce different hashes. The players skip hidden folders, links, playlists and non-music files. The scan covers up to 30,000 music files per card. CUE segments and streaming sources are outside the player interface used here.
+
+The full comparison starts after both people opt in. First the players compare keyed file sizes. Only files with a possible match need a SHA-256 pass. The first scan can take time on a large card. Completed comparisons cache hashes locally in `.listen-together/hashes.tsv` using path, size and modification time. To force a new scan, leave the room, remove that file over USB and pair again. Each player reads the selected song again before a shared start. A stale cache entry cannot authorize playback.
+
+## Connections and privacy
+
+- The code is generated on the host. Scrypt derives separate keys for the room topic, AES-256-GCM encryption and song comparison. Both players dial five public Nostr relays in parallel. One common relay that accepts subscriptions and writes is sufficient. The app signs ephemeral events with throwaway keys using [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md). The encrypted offer and answer carry the WebRTC session descriptions, including network candidates.
+- Relays can see the IP address connecting to them, an opaque room topic, event timing and encrypted content. They may log those. STUN servers also see the requesting address. The two players learn each other’s network addresses. Only share the code with someone you trust.
+- The players close relay connections when the direct WebRTC data channel opens. Only control messages and matching information go over that channel. Audio, paths, tags and the local cache stay on the card. Comparison uses room-specific HMAC-SHA-256 tokens. A peer can infer counts and test guesses for content it knows. Playing a single song discloses its byte count and a token for that song to the guest.
+- Networks that block direct UDP or use incompatible NATs can prevent a connection. There is no TURN or audio streaming fallback. Try a different network. If pairing times out, check both clocks, Wi-Fi and the code.
+- The host estimates the difference between the players’ monotonic clocks with round trips and schedules a future start on both. Q2 Pod exposes elapsed time and seeking in whole seconds. The guest corrects differences of two seconds or more during playback and follows a paused position to the second. Decoder startup and output latency, especially Bluetooth, can still cause an audible offset.
+
+## Build
+
+Use Go 1.26.10 or later and Python 3. The first build downloads the modules pinned in `go.mod` and `go.sum`.
+
+```sh
+go test -race ./...
+go vet ./...
+./build.sh
+```
+
+The build writes `dist/listen-together.zip` with the launcher, manifest, notices and static MIPS little-endian soft-float binary. The packager checks the ELF ABI and sets the Q2’s NaN2008 flag. Publish the ZIP under a fresh version tag for each release. The Q2SPOT/1 implementation and packager come from q2-filebrowser via q2-deck, under the MIT license in [internal/LICENSE](internal/LICENSE). Listen Together uses GPL-3.0-only.

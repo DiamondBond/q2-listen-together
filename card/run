@@ -1,0 +1,17 @@
+#!/bin/sh
+# Let the firmware's UI return immediately, even on a slow card.
+pid=/tmp/q2-listen-together
+[ -s "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null && exit 0
+src="$(dirname "$0")/q2-listen-together"
+(
+    child=
+    trap 'test -z "$child" || { kill -TERM "$child" 2>/dev/null; wait "$child"; }; exit 0' TERM INT
+    trap 'rm -f "$pid" "$pid.bin" "$pid.state" "$pid.browse.sock" "$pid.player" "$pid.list"' EXIT
+    echo 1000 > /proc/self/oom_score_adj
+    cp "$src" "$pid.bin" && chmod 755 "$pid.bin" || exit 1
+    cd /tmp || exit 1
+    SSL_CERT_FILE=/etc/scrobble-ca.pem GOMEMLIMIT=32MiB GOMAXPROCS=2 "$pid.bin" &
+    child=$!
+    wait "$child"
+) </dev/null >/dev/null 2>&1 &
+echo $! > "$pid"
