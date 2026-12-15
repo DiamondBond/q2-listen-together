@@ -10,16 +10,17 @@ Use Q2 Pod with the `player` and `field` card app capabilities on both devices. 
 
 1. Open **Library → Apps → Listen Together**. One person chooses **Create room** and shares the five-character code privately. The invitation lasts three minutes.
 2. The other person picks **Join with code** and enters the code, for example `B7K3M`. Uppercase and lowercase both work. Both devices need version 0.1.1 or later. Joining allows the host to start a matching song on your player.
-3. To find songs in common, choose **Compare cards** on one Q2 and **Accept card comparison** on the other. Open **Shared songs** on either Q2. Matches appear as the scan runs, under the names on your own card. The host chooses a song.
-4. To skip the comparison, the host can select a local song in Q2 Pod, pause it and return to the room. **Play current song** looks for an identical copy on the other Q2, even under another name.
+3. The host can use **Search songs** or **Choose song** in the room. Search matches words in filenames and folder names in any order, ignoring case. For example, typing “glass live” finds “Live/Sea Glass.flac”. **Choose song** browses folders containing music. Results appear as the host’s card is scanned and stay private. **Play current song** still works for a local song already selected in Q2 Pod.
+4. Select a song to check for an identical copy on the other Q2, even under another name. If the guest needs a copy, **Send song** appears on the same screen. You can skip the full card comparison.
+5. To find all songs in common, choose **Compare cards** on one Q2 and **Accept card comparison** on the other. Open **Shared songs** on either Q2. Matches appear as the scan runs, under the names on your own card. The host chooses a song.
 
-**Starting a shared song replaces both playback queues with that one song and starts at the beginning.** The host can use **Play / Pause**, the side button or Now Playing’s scrub control. Volume stays independent. To change songs, the host picks another from Shared songs. Changing to a different song outside the app ends sync for the previous song. **Leave room** ends the connection and pauses the shared song if it is still playing.
+**Starting a shared song replaces both playback queues with that one song and starts at the beginning.** The host can use **Play / Pause**, the side button or Now Playing’s scrub control. Volume stays independent. The host can search or browse for another song while listening. Changing to a different song outside the app ends sync for the previous song. **Leave room** ends the connection and pauses the shared song if it is still playing.
 
 The app holds Wi-Fi and standby while pairing or connected. Leaving the menu keeps the room open. After a disconnect, create a fresh room.
 
 ## Send a missing song
 
-Update both Q2s to **0.2.0 or later**. Choose a song in Q2 Pod, pause it, return to the room and choose **Play current song**. If your friend already has an identical copy, including tags and artwork, playback starts directly.
+Use **0.3.0 or later** on the host to search and browse in the room. Both Q2s need **0.2.0 or later** to transfer files. If your friend already has an identical copy, including tags and artwork, playback starts directly.
 
 1. When no identical copy is found, the host can choose **Send song**. This shows the guest the filename and size. Only offer music you have permission to share.
 2. The guest chooses **Save and play** or **Decline**. Accept files only from someone you trust. The guest keeps the entire file, including its embedded tags and artwork, in `Music/ListenTogether/`. If the name is taken, the app adds a number.

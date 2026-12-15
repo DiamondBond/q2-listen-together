@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path"
+	"strings"
 	"sync"
 	"time"
 )
@@ -41,6 +42,7 @@ type session struct {
 	shared                                     []choice
 	linkBy                                     time.Time
 	offer                                      fileOffer
+	picker                                     picker
 }
 
 func (s *session) note(text string) {
@@ -145,6 +147,8 @@ func (r *room) loop() error {
 						r.note(e.Error())
 					}
 				}
+			case "index":
+				r.beginPicker()
 			case "compare":
 				if !r.optedIn {
 					r.optedIn = true
@@ -420,11 +424,15 @@ func (r *room) receive(m message) error {
 
 func (r *room) selectSong(id string) error {
 	s, ok := r.local[id]
-	if id == "current" {
+	name, chosen := strings.CutPrefix(id, "file:")
+	if id == "current" || chosen {
+		if !chosen {
+			name = r.read().path
+		}
 		var err error
-		s, err = inspect(r.root, r.read().path)
+		s, err = inspect(r.root, name)
 		if err != nil {
-			r.note("Choose a local song on the Q2")
+			r.note(err.Error())
 			return nil
 		}
 		id = ""

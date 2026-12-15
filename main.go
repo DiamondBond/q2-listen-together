@@ -103,7 +103,30 @@ func (a *app) device(req q2spot.Request) reply {
 			s.cancel()
 		}
 		return reply{Message: "Leaving room"}
-	case "compare", "current", "pick", "toggle", "send", "accept", "cancel":
+	case "browse", "search":
+		if s == nil {
+			return live(info("Room closed", "Press Return"))
+		}
+		if !s.host {
+			return live(info("Host only", "Press Return"))
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.connected {
+			return live(info("Still connecting", "Press Return"))
+		}
+		if s.busy || s.offer.stage != "" {
+			return live(s.controls()...)
+		}
+		if s.picker.key == "" {
+			select {
+			case s.action <- "index":
+			default:
+			}
+			return live(info("Reading your card", "Looking for songs"))
+		}
+		return s.picker.page(req.Op, req.Arg(0), req.Arg(1), s.status)
+	case "compare", "current", "pick", "choose", "toggle", "send", "accept", "cancel":
 		if s == nil {
 			return reply{Message: "Room closed"}
 		}
@@ -126,6 +149,13 @@ func (a *app) device(req q2spot.Request) reply {
 			op += ":" + s.offer.key
 		} else if op != "compare" && (!s.host || s.busy) {
 			return reply{Message: "Wait for the song check"}
+		}
+		if op == "choose" {
+			name := s.picker.resolve(req.Arg(0))
+			if name == "" {
+				return reply{Message: "Select the song again"}
+			}
+			op = "file:" + name
 		}
 		select {
 		case s.action <- op:
@@ -174,6 +204,20 @@ func (s *session) menu() reply {
 		}
 		return live(info(label, s.status), info("Code expires in 3 minutes", "Keep it between the two of you"), action("leave", "Cancel", ""))
 	}
+	rows := s.controls()
+	if !s.opted {
+		label := "Compare cards"
+		if s.requested {
+			label = "Accept card comparison"
+		}
+		rows = append(rows, action("compare", label, "Compare music by size and file hash"))
+	} else {
+		rows = append(rows, row{Kind: "list", URI: "shared", Title: fmt.Sprintf("Shared songs (%d)", len(s.shared)), Subtitle: s.progress})
+	}
+	return live(append(rows, action("leave", "Leave room", ""))...)
+}
+
+func (s *session) controls() []row {
 	role := "Connected · Guest"
 	if s.host {
 		role = "Connected · Host"
@@ -205,21 +249,16 @@ func (s *session) menu() reply {
 			cancel = "Decline"
 		}
 		rows = append(rows, button("cancel", cancel, "Stay in the room"))
-	} else if s.host && s.playing {
-		rows = append(rows, action("toggle", "Play / Pause", "Control both players"))
 	} else if s.host && !s.busy {
-		rows = append(rows, action("current", "Play current song", "Start from the beginning on both Q2s"))
-	}
-	if !s.opted {
-		label := "Compare cards"
-		if s.requested {
-			label = "Accept card comparison"
+		if s.playing {
+			rows = append(rows, action("toggle", "Play / Pause", "Control both players"))
 		}
-		rows = append(rows, action("compare", label, "Compare music by size and file hash"))
-	} else {
-		rows = append(rows, row{Kind: "list", URI: "shared", Title: fmt.Sprintf("Shared songs (%d)", len(s.shared)), Subtitle: s.progress})
+		rows = append(rows, songSearch, row{Kind: "list", URI: "browse", Context: ".", Title: "Choose song", Subtitle: "Browse music folders on this Q2"})
+		if !s.playing {
+			rows = append(rows, action("current", "Play current song", "Start from the beginning on both Q2s"))
+		}
 	}
-	return live(append(rows, action("leave", "Leave room", ""))...)
+	return rows
 }
 
 func (s *session) songs(cursor string) reply {
