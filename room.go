@@ -36,6 +36,7 @@ type session struct {
 	code, status, progress                     string
 	connected, opted, requested, busy, playing bool
 	shared                                     []choice
+	linkBy                                     time.Time
 }
 
 func (s *session) note(text string) {

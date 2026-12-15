@@ -206,7 +206,7 @@ func TestCancelPair(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := n.pair(ctx, true, invite(), func(string) {}); done <- err }()
+	go func() { _, err := n.pair(ctx, true, invite(), func(string, time.Time) {}); done <- err }()
 	waitFor(t, "subscription", func() bool { clients, _, _ := r.counts(); return clients == 1 })
 	cancel()
 	select {
@@ -254,5 +254,32 @@ func TestWrongCodeExposesNoSDP(t *testing.T) {
 		if err != nil || json.Unmarshal(wire, &v) != nil || len(v.Body) != 0 || (v.Role != "hello" && v.Role != "reply") {
 			t.Fatal("SDP sent before confirmation")
 		}
+	}
+}
+
+func TestCancelStalledRelay(t *testing.T) {
+	// TCP connected, but no HTTP upgrade response. The relay should not
+	// hold up a successful direct link or the network error page.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		close(started)
+		select {
+		case <-req.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	r := subscribe(t.Context(), []string{"ws" + strings.TrimPrefix(server.URL, "http")}, "topic")
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no upgrade request")
+	}
+	before := time.Now()
+	r.close()
+	if duration := time.Since(before); duration > time.Second {
+		t.Fatalf("blocked on a relay for %v", duration)
 	}
 }

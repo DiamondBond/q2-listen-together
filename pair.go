@@ -7,17 +7,23 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/mendsec/cpace"
 	"github.com/pion/ice/v4"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
 )
 
 type network struct {
-	relays   []string
-	stun     []string
-	loopback bool
+	relays      []string
+	stun        []string
+	loopback    bool
+	transport   transport.Net
+	directLimit time.Duration
 }
 
 var internet = network{
@@ -25,7 +31,59 @@ var internet = network{
 	stun:   []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"},
 }
 
-var errLink = errors.New("Connection lost")
+var (
+	errLink    = errors.New("Connection lost")
+	errDirect  = errors.New("A network may block direct UDP")
+	errAddress = errors.New("No public address found")
+	errGather  = errors.New("Network address lookup timed out")
+	errSecure  = errors.New("Could not secure the direct link")
+	errAnswer  = errors.New("No reply from the host")
+)
+
+// Pion starts the STUN timeout after resolving each server name. Bound
+// resolution separately so a slow DNS response cannot hold up gathering
+// or make closing the peer wait for a full resolver retry cycle.
+type iceNet struct {
+	transport.Net
+	ctx context.Context
+}
+
+func (n iceNet) ResolveUDPAddr(network, address string) (*net.UDPAddr, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if net.ParseIP(host) != nil {
+		return n.Net.ResolveUDPAddr(network, address)
+	}
+	ctx, cancel := context.WithTimeout(n.ctx, 2500*time.Millisecond)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, strings.Replace(network, "udp", "ip", 1), host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, errAddress
+	}
+	return n.Net.ResolveUDPAddr(network, net.JoinHostPort(ips[0].Unmap().String(), port))
+}
+
+// Only use this to explain a failed check. LAN-only candidates can work.
+func publicCandidate(sdp string) bool {
+	for line := range strings.SplitSeq(sdp, "\n") {
+		if !strings.HasPrefix(line, "a=candidate:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 8 {
+			ip := net.ParseIP(fields[4])
+			if ip.IsGlobalUnicast() && !ip.IsPrivate() {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 type link struct {
 	pc       *webrtc.PeerConnection
@@ -49,7 +107,7 @@ func (l *link) fail() {
 	}
 }
 
-func (n network) pair(parent context.Context, host bool, code string, status func(string)) (*link, error) {
+func (n network) pair(parent context.Context, host bool, code string, report func(string, time.Time)) (*link, error) {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
 	defer cancel()
 	key, err := newInvitation(code)
@@ -61,8 +119,18 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 	var settings webrtc.SettingEngine
 	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
-	settings.SetSTUNGatherTimeout(4 * time.Second)
+	settings.SetSTUNGatherTimeout(2500 * time.Millisecond)
+	// Keep trying while the other player gathers its addresses or waits
+	// for an answer to be retransmitted through the introduction relay.
+	settings.SetICEMaxBindingRequests(100)
 	settings.SetIncludeLoopbackCandidate(n.loopback)
+	if n.transport == nil {
+		n.transport, err = stdnet.NewNet()
+		if err != nil {
+			return nil, err
+		}
+	}
+	settings.SetNet(iceNet{n.transport, ctx})
 	settings.SetSCTPMaxReceiveBufferSize(256 << 10)
 	settings.SetSCTPMaxMessageSize(8192)
 	var config webrtc.Configuration
@@ -87,6 +155,15 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 	}
 	l := &link{pc: pc, dc: dc, incoming: make(chan message, 96), lost: make(chan struct{}, 1)}
 	ready := make(chan struct{})
+	reachable := make(chan struct{}, 1)
+	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		if state == webrtc.ICEConnectionStateConnected || state == webrtc.ICEConnectionStateCompleted {
+			select {
+			case reachable <- struct{}{}:
+			default:
+			}
+		}
+	})
 	dc.OnOpen(func() { close(ready) })
 	dc.OnClose(l.fail)
 	dc.OnError(func(error) { l.fail() })
@@ -107,6 +184,21 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 			l.fail()
 		}
 	})
+	// Start a single deadline as soon as the code is authenticated, covering
+	// gathering, the SDP exchange, connectivity checks and the data channel.
+	var deadline time.Time
+	var direct <-chan time.Time
+	status := func(text string) { report(text, deadline) }
+	startDirect := func() {
+		limit := n.directLimit
+		if limit == 0 {
+			limit = 20 * time.Second
+		}
+		deadline = time.Now().Add(limit)
+		direct = time.After(limit)
+		status("Finding network addresses")
+	}
+	failure := errGather
 	// Wait for complete ICE gathering so each side sends just one SDP.
 	local := func(desc webrtc.SessionDescription, err error) (string, error) {
 		if err != nil {
@@ -119,6 +211,8 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
+		case <-direct:
+			return "", errGather
 		case <-done:
 		}
 		return pc.LocalDescription().SDP, nil
@@ -156,13 +250,16 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 	}
 	repeat := time.NewTicker(7 * time.Second)
 	defer repeat.Stop()
-	var direct, checking <-chan time.Time
+	var checking <-chan time.Time
 	if !host {
 		checking = time.After(40 * time.Second)
 	}
 	joined := false
 	for {
 		select {
+		case <-reachable:
+			failure = errSecure
+			status("Securing the connection")
 		case <-ready:
 			l.match = key.match
 			success = true
@@ -182,11 +279,14 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 			}
 			return nil, errors.New("Room timed out. Try a new code")
 		case <-l.lost:
+			if direct != nil {
+				return nil, failure
+			}
 			return nil, errLink
 		case <-checking:
 			return nil, errors.New("Check the code or create a new room")
 		case <-direct:
-			return nil, errors.New("No direct link. Try another network")
+			return nil, failure
 		case <-repeat.C:
 			if !joined {
 				status("Check Wi-Fi and the Q2 clock")
@@ -195,7 +295,7 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 				return nil, err
 			}
 		case data := <-r.in:
-			if direct != nil {
+			if want == "" {
 				continue
 			}
 			v, ok := key.read(data, want)
@@ -223,12 +323,15 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 				if err != nil || key.unlock(result, v.author) != nil {
 					return nil, errCode
 				}
-				status("Connecting directly")
+				checking = nil
+				startDirect()
 				peer = v.author
 				sdp, err := local(pc.CreateOffer(nil))
 				if err != nil {
 					return nil, err
 				}
+				failure = errAnswer
+				status("Waiting for host response")
 				outgoing = key.seal("offer", v.Session, sdp, confirm)
 				want = "answer"
 				if err := publish(); err != nil {
@@ -246,7 +349,9 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 			if err != nil {
 				return nil, err
 			}
-			status("Connecting directly")
+			if host {
+				startDirect()
+			}
 			typ := webrtc.SDPTypeAnswer
 			if host {
 				typ = webrtc.SDPTypeOffer
@@ -264,7 +369,12 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 					return nil, err
 				}
 			}
-			direct = time.After(30 * time.Second)
+			want = ""
+			failure = errDirect
+			if !publicCandidate(remote) && !publicCandidate(pc.LocalDescription().SDP) {
+				failure = errAddress
+			}
+			status("Testing the direct link")
 		}
 	}
 }

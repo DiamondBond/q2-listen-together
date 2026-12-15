@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -225,8 +226,22 @@ func subscribe(ctx context.Context, urls []string, topic string) *relays {
 func (r *relays) close() { r.stop(); r.wg.Wait() }
 
 func (r *relays) connect(ctx context.Context, url string, req []byte, out <-chan []byte) {
-	dial := websocket.Dialer{HandshakeTimeout: 7 * time.Second}
+	// Cancel a pending HTTP upgrade too. Otherwise a single slow relay can
+	// delay the room's opening or the timeout message until its own deadline.
+	var stop func() bool
+	dial := websocket.Dialer{HandshakeTimeout: 7 * time.Second,
+		NetDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(dialCtx, network, addr)
+			if err == nil {
+				stop = context.AfterFunc(ctx, func() { conn.Close() })
+			}
+			return conn, err
+		},
+	}
 	c, resp, err := dial.DialContext(ctx, url, nil)
+	if stop != nil {
+		defer stop()
+	}
 	if resp != nil {
 		resp.Body.Close()
 	}

@@ -28,8 +28,14 @@ The full comparison starts after both people opt in. First the players compare k
 - The code is generated on the host. The first character selects a public relay topic. The players use [CPace](https://pkg.go.dev/github.com/mendsec/cpace) to check the code and derive fresh keys for AES-256-GCM encryption and song comparison. The four remaining characters have no public verifier. A room allows one exchange. A typo or two pairs using the same topic at once may require a fresh code. Both players dial five public Nostr relays in parallel. One common relay that accepts subscriptions and writes is sufficient. The app signs ephemeral events with throwaway keys using [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md). The encrypted offer and answer carry the WebRTC session descriptions, including network candidates.
 - Relays can see the IP address connecting to them, the room topic and public key exchange, event timing and encrypted content. They may log those. STUN servers also see the requesting address. The two players learn each other’s network addresses. Only share the code with someone you trust.
 - The players close relay connections when the direct WebRTC data channel opens. Only control messages and matching information go over that channel. Audio, paths, tags and the local cache stay on the card. Comparison uses room-specific HMAC-SHA-256 tokens. A peer can infer counts and test guesses for content it knows. Playing a single song discloses its byte count and a token for that song to the guest.
-- Networks that block direct UDP or use incompatible NATs can prevent a connection. There is no TURN or audio streaming fallback. Try a different network. If pairing times out, check both clocks, Wi-Fi and the code.
+- After **Code accepted**, each Q2 gives the connection 20 seconds. You can see whether it is finding addresses, waiting for the host, testing the direct link or securing it. If the room times out before the code is accepted, check both clocks, Wi-Fi and the code.
 - The host estimates the difference between the players’ monotonic clocks with round trips and schedules a future start on both. Q2 Pod exposes elapsed time and seeking in whole seconds. The guest corrects differences of two seconds or more during playback and follows a paused position to the second. Decoder startup and output latency, especially Bluetooth, can still cause an audible offset.
+
+## If you can’t connect
+
+- **No direct connection** means the players couldn’t reach one another. If the app found no public address, the network may be preventing address discovery. Even with public addresses, some routers or carriers block direct UDP or assign a different port for every destination. Listen Together uses no TURN relay.
+- Move one Q2 to different Wi-Fi or a phone hotspot, create a new room and try again. If that fails, try changing the other Q2’s network. If the players are together, try the same non-guest Wi-Fi. A hotspot can also restrict direct connections.
+- **No reply from the host** means the guest did not receive the encrypted answer. Check the host’s screen and create a fresh room on a stable connection.
 
 ## Build
 

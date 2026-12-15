@@ -26,7 +26,7 @@ type app struct {
 	ctx     context.Context
 	mu      sync.Mutex
 	current *session
-	notice  string
+	notice  error
 	last    time.Time
 	running sync.WaitGroup
 }
@@ -38,11 +38,15 @@ func (a *app) begin(host bool, code string) {
 		s.code = code
 	}
 	a.current = s
-	a.notice = ""
+	a.notice = nil
 	a.running.Go(func() {
 		defer cancel()
 		write(a.file(".state"), "hold=1\nwifi_hold=1\n")
-		l, err := a.net.pair(ctx, host, code, s.note)
+		l, err := a.net.pair(ctx, host, code, func(status string, deadline time.Time) {
+			s.mu.Lock()
+			s.status, s.linkBy = status, deadline
+			s.mu.Unlock()
+		})
 		if err == nil {
 			err = s.run(ctx, a.player, a.root, l)
 			l.pc.Close()
@@ -53,7 +57,7 @@ func (a *app) begin(host bool, code string) {
 		a.last = time.Now()
 		a.current = nil
 		if err != nil && ctx.Err() == nil {
-			a.notice = err.Error()
+			a.notice = err
 		}
 	})
 }
@@ -90,7 +94,7 @@ func (a *app) device(req q2spot.Request) reply {
 			if code := parseCode(req.Arg(0)); code != "" {
 				a.begin(false, code)
 			} else {
-				a.notice = "Enter all 5 characters"
+				a.notice = errors.New("Enter all 5 characters")
 			}
 		}
 		s = a.current // A field submission expects the entire next page.
@@ -139,8 +143,12 @@ func (a *app) device(req q2spot.Request) reply {
 		rows := []row{action("host", "Create room", "Share a private code with one friend"),
 			{Kind: "field", URI: "join", Title: "Join with code", Subtitle: "Enter your friend’s 5-character code"},
 			info("Before you join", "The host can replace your queue")}
-		if a.notice != "" {
-			rows = append([]row{info("Listen Together", a.notice)}, rows...)
+		switch a.notice {
+		case errDirect, errAddress, errGather:
+			rows = append([]row{info("No direct connection", a.notice.Error()), info("Try another Wi-Fi or hotspot", "Then create a new room")}, rows...)
+		case nil:
+		default:
+			rows = append([]row{info("Listen Together", a.notice.Error())}, rows...)
 		}
 		return live(rows...)
 	}
@@ -151,6 +159,10 @@ func (a *app) device(req q2spot.Request) reply {
 
 func (s *session) menu() reply {
 	if !s.connected {
+		if !s.linkBy.IsZero() {
+			seconds := max(0, (time.Until(s.linkBy).Milliseconds()+999)/1000)
+			return live(info("Code accepted", s.status), info(fmt.Sprintf("Connecting · %d s left", seconds), "Both networks must allow direct UDP"), action("leave", "Cancel", ""))
+		}
 		label := "Joining room"
 		if s.code != "" {
 			label = s.code
