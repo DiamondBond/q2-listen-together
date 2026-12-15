@@ -90,7 +90,7 @@ func (a *app) device(req q2spot.Request) reply {
 			if code := parseCode(req.Arg(0)); code != "" {
 				a.begin(false, code)
 			} else {
-				a.notice = "Enter all 20 digits"
+				a.notice = "Enter all 5 characters"
 			}
 		}
 		s = a.current // A field submission expects the entire next page.
@@ -137,8 +137,8 @@ func (a *app) device(req q2spot.Request) reply {
 	}
 	if s == nil {
 		rows := []row{action("host", "Create room", "Share a private code with one friend"),
-			{Kind: "field", URI: "join", Title: "Join with code", Subtitle: "Let the host start matching songs"},
-			info("Before you join", "Shared playback replaces your queue")}
+			{Kind: "field", URI: "join", Title: "Join with code", Subtitle: "Enter your friend’s 5-character code"},
+			info("Before you join", "The host can replace your queue")}
 		if a.notice != "" {
 			rows = append([]row{info("Listen Together", a.notice)}, rows...)
 		}
@@ -153,8 +153,7 @@ func (s *session) menu() reply {
 	if !s.connected {
 		label := "Joining room"
 		if s.code != "" {
-			c := s.code
-			label = strings.Join([]string{c[:4], c[4:8], c[8:12], c[12:16], c[16:]}, " ")
+			label = s.code
 		}
 		return live(info(label, s.status), info("Code expires in 3 minutes", "Keep it between the two of you"), action("leave", "Cancel", ""))
 	}

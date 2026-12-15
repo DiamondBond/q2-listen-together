@@ -5,13 +5,14 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"math/big"
 	"strings"
 	"sync"
@@ -20,21 +21,29 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/gorilla/websocket"
-	"golang.org/x/crypto/scrypt"
+	"github.com/mendsec/cpace"
 )
 
-// A fresh invitation, five groups of four digits on the Q2's keyboard.
+// Avoid I, L, O, 0 and 1. The first character routes the invitation.
+// Never publish a hash of the whole code: the rest stays inside CPace.
+const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+const codeLen = 5
+
 func invite() string {
-	n, err := rand.Int(rand.Reader, new(big.Int).Exp(big.NewInt(10), big.NewInt(20), nil))
-	if err != nil {
-		panic(err)
+	var code [codeLen]byte
+	for j := range code {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			panic(err)
+		}
+		code[j] = alphabet[n.Int64()]
 	}
-	return fmt.Sprintf("%020d", n)
+	return string(code[:])
 }
 
 func parseCode(s string) string {
-	s = strings.NewReplacer(" ", "", "-", "").Replace(s)
-	if len(s) != 20 || strings.Trim(s, "0123456789") != "" {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if len(s) != codeLen || strings.Trim(s, alphabet) != "" {
 		return ""
 	}
 	return s
@@ -67,45 +76,70 @@ func (e envelope) digest() [32]byte {
 const eventKind = 21479 // NIP-01 ephemeral range
 type invitation struct {
 	topic  string
-	box    cipher.AEAD
 	signer *btcec.PrivateKey
+	box    cipher.AEAD
 	match  secret
 }
 
+var errCode = errors.New("Codes did not match. Create a new room")
+
 func newInvitation(code string) (*invitation, error) {
-	// Derive the public topic through the same slow KDF as the encryption key.
-	b, err := scrypt.Key([]byte(code), []byte("q2-listen-together/v1"), 8192, 8, 1, 96)
-	if err != nil {
-		return nil, err
+	if code == "" || parseCode(code) != code {
+		return nil, errCode
 	}
-	block, err := aes.NewCipher(b[:32])
-	if err != nil {
-		return nil, err
-	}
-	box, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, err
-	}
+	topic := sha256.Sum256([]byte("q2-listen-together/v2/" + code[:1]))
 	signer, err := btcec.NewPrivateKey()
 	if err != nil {
 		return nil, err
 	}
-	return &invitation{hex.EncodeToString(b[32:64]), box, signer, secret(b[64:])}, nil
+	return &invitation{topic: hex.EncodeToString(topic[:]), signer: signer}, nil
+}
+
+func (i *invitation) config(code, session string) cpace.Config {
+	return cpace.Config{PRS: []byte(code), CI: []byte(i.topic), SID: []byte(session), AD: schnorr.SerializePubKey(i.signer.PubKey())}
+}
+
+func (i *invitation) unlock(result cpace.Result, author string) error {
+	if hex.EncodeToString(result.PeerAD) != author {
+		return errCode
+	}
+	material, err := hkdf.Key(sha256.New, result.ISK, nil, "q2-listen-together/v2/sdp+match", 64)
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(material[:32])
+	if err != nil {
+		return err
+	}
+	i.box, err = cipher.NewGCMWithRandomNonce(block)
+	i.match = secret(material[32:])
+	return err
 }
 
 type intro struct {
-	Role    string
-	Session string
-	SDP     string
+	Role, Session string
+	Proof, Body   []byte
+	author        string
+}
+
+func (i *invitation) seal(role, session, sdp string, proof []byte) intro {
+	body := i.box.Seal(nil, nil, []byte(sdp), []byte(role+session))
+	return intro{Role: role, Session: session, Body: body, Proof: proof}
+}
+func (i *invitation) open(v intro) (string, error) {
+	plain, err := i.box.Open(nil, nil, v.Body, []byte(v.Role+v.Session))
+	if err != nil || len(plain) == 0 {
+		return "", errCode
+	}
+	return string(plain), nil
 }
 
 func (i *invitation) publish(v intro) ([]byte, error) {
-	plain, _ := json.Marshal(v)
-	encrypted := i.box.Seal(nil, nil, plain, []byte(i.topic))
+	wire, _ := json.Marshal(v)
 	e := envelope{
 		Kind: eventKind, Created: time.Now().Unix(), Tags: [][]string{{"t", i.topic}},
 		Pub:     hex.EncodeToString(schnorr.SerializePubKey(i.signer.PubKey())),
-		Content: base64.StdEncoding.EncodeToString(encrypted),
+		Content: base64.StdEncoding.EncodeToString(wire),
 	}
 	id := e.digest()
 	sig, err := schnorr.Sign(i.signer, id[:])
@@ -133,9 +167,8 @@ func (i *invitation) read(data []byte, want string) (intro, bool) {
 	if err != nil {
 		return intro{}, false
 	}
-	b, err = i.box.Open(nil, nil, b, []byte(i.topic))
 	var v intro
-	if err != nil || json.Unmarshal(b, &v) != nil || v.Role != want || len(v.Session) != 32 || v.SDP == "" {
+	if err != nil || json.Unmarshal(b, &v) != nil || v.Role != want || len(v.Session) != 32 || len(v.Proof) > 512 {
 		return intro{}, false
 	}
 	id := e.digest()
@@ -155,6 +188,7 @@ func (i *invitation) read(data []byte, want string) (intro, bool) {
 		return intro{}, false
 	}
 	sig, err := schnorr.ParseSignature(raw)
+	v.author = e.Pub
 	return v, err == nil && sig.Verify(id[:], pk)
 }
 

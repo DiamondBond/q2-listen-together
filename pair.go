@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mendsec/cpace"
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
@@ -84,7 +85,7 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 	if err != nil {
 		return nil, err
 	}
-	l := &link{pc: pc, dc: dc, match: key.match, incoming: make(chan message, 96), lost: make(chan struct{}, 1)}
+	l := &link{pc: pc, dc: dc, incoming: make(chan message, 96), lost: make(chan struct{}, 1)}
 	ready := make(chan struct{})
 	dc.OnOpen(func() { close(ready) })
 	dc.OnClose(l.fail)
@@ -123,20 +124,25 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 		return pc.LocalDescription().SDP, nil
 	}
 	var outgoing intro
-	want := "offer"
+	// One password attempt per invitation. Repeat the same proof on loss,
+	// never run a second exchange for the same host code.
+	var initiator *cpace.Initiator
+	var responder *cpace.Responder
+	var peer string
+	want := "hello"
 	if !host {
-		want = "answer"
 		var nonce [16]byte
 		rand.Read(nonce[:])
-		sdp, err := local(pc.CreateOffer(nil))
+		outgoing = intro{Role: "hello", Session: hex.EncodeToString(nonce[:])}
+		initiator, outgoing.Proof, err = cpace.NewInitiator(key.config(code, outgoing.Session))
 		if err != nil {
 			return nil, err
 		}
-		outgoing = intro{"offer", hex.EncodeToString(nonce[:]), sdp}
+		want = "reply"
 	}
 	// Ephemeral events have no backlog. Repeat until both sides are direct.
 	publish := func() error {
-		if outgoing.SDP == "" {
+		if outgoing.Role == "" {
 			return nil
 		}
 		b, err := key.publish(outgoing)
@@ -150,11 +156,15 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 	}
 	repeat := time.NewTicker(7 * time.Second)
 	defer repeat.Stop()
-	var direct <-chan time.Time
+	var direct, checking <-chan time.Time
+	if !host {
+		checking = time.After(40 * time.Second)
+	}
 	joined := false
 	for {
 		select {
 		case <-ready:
+			l.match = key.match
 			success = true
 			return l, nil
 		case <-r.joined:
@@ -173,6 +183,8 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 			return nil, errors.New("Room timed out. Try a new code")
 		case <-l.lost:
 			return nil, errLink
+		case <-checking:
+			return nil, errors.New("Check the code or create a new room")
 		case <-direct:
 			return nil, errors.New("No direct link. Try another network")
 		case <-repeat.C:
@@ -187,15 +199,59 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 				continue
 			}
 			v, ok := key.read(data, want)
-			if !ok || (!host && v.Session != outgoing.Session) {
+			if !ok || (want != "hello" && v.Session != outgoing.Session) || (peer != "" && v.author != peer) {
 				continue
+			}
+			switch want {
+			case "hello":
+				var reply []byte
+				responder, reply, err = cpace.NewResponder(key.config(code, v.Session), v.Proof)
+				if err != nil {
+					continue
+				}
+				status("Checking the code")
+				peer = v.author
+				outgoing = intro{Role: "reply", Session: v.Session, Proof: reply}
+				want = "offer"
+				checking = time.After(35 * time.Second)
+				if err := publish(); err != nil {
+					return nil, err
+				}
+				continue
+			case "reply":
+				confirm, result, err := initiator.Finish(v.Proof)
+				if err != nil || key.unlock(result, v.author) != nil {
+					return nil, errCode
+				}
+				status("Connecting directly")
+				peer = v.author
+				sdp, err := local(pc.CreateOffer(nil))
+				if err != nil {
+					return nil, err
+				}
+				outgoing = key.seal("offer", v.Session, sdp, confirm)
+				want = "answer"
+				if err := publish(); err != nil {
+					return nil, err
+				}
+				continue
+			case "offer":
+				result, err := responder.Finish(v.Proof)
+				if err != nil || key.unlock(result, v.author) != nil {
+					return nil, errCode
+				}
+			}
+			checking = nil
+			remote, err := key.open(v)
+			if err != nil {
+				return nil, err
 			}
 			status("Connecting directly")
 			typ := webrtc.SDPTypeAnswer
 			if host {
 				typ = webrtc.SDPTypeOffer
 			}
-			if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: typ, SDP: v.SDP}); err != nil {
+			if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: typ, SDP: remote}); err != nil {
 				return nil, err
 			}
 			if host {
@@ -203,7 +259,7 @@ func (n network) pair(parent context.Context, host bool, code string, status fun
 				if err != nil {
 					return nil, err
 				}
-				outgoing = intro{"answer", v.Session, sdp}
+				outgoing = key.seal("answer", v.Session, sdp, nil)
 				if err := publish(); err != nil {
 					return nil, err
 				}

@@ -8,8 +8,8 @@ Use Q2 Pod with the `player` and `field` card app capabilities on both devices. 
 
 ## Listen
 
-1. Open **Library → Apps → Listen Together**. One person chooses **Create room** and shares the 20 digits privately. The invitation lasts three minutes.
-2. The other person picks **Join with code** and enters the digits. Spaces and hyphens are optional. Joining allows the host to start a matching song on your player.
+1. Open **Library → Apps → Listen Together**. One person chooses **Create room** and shares the five-character code privately. The invitation lasts three minutes.
+2. The other person picks **Join with code** and enters the code, for example `B7K3M`. Uppercase and lowercase both work. Both devices need version 0.1.1 or later. Joining allows the host to start a matching song on your player.
 3. To find songs in common, choose **Compare cards** on one Q2 and **Accept card comparison** on the other. Open **Shared songs** on either Q2. Matches appear as the scan runs, under the names on your own card. The host chooses a song.
 4. To skip the comparison, the host can select a local song in Q2 Pod, pause it and return to the room. **Play current song** looks for an identical copy on the other Q2, even under another name.
 
@@ -25,8 +25,8 @@ The full comparison starts after both people opt in. First the players compare k
 
 ## Connections and privacy
 
-- The code is generated on the host. Scrypt derives separate keys for the room topic, AES-256-GCM encryption and song comparison. Both players dial five public Nostr relays in parallel. One common relay that accepts subscriptions and writes is sufficient. The app signs ephemeral events with throwaway keys using [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md). The encrypted offer and answer carry the WebRTC session descriptions, including network candidates.
-- Relays can see the IP address connecting to them, an opaque room topic, event timing and encrypted content. They may log those. STUN servers also see the requesting address. The two players learn each other’s network addresses. Only share the code with someone you trust.
+- The code is generated on the host. The first character selects a public relay topic. The players use [CPace](https://pkg.go.dev/github.com/mendsec/cpace) to check the code and derive fresh keys for AES-256-GCM encryption and song comparison. The four remaining characters have no public verifier. A room allows one exchange. A typo or two pairs using the same topic at once may require a fresh code. Both players dial five public Nostr relays in parallel. One common relay that accepts subscriptions and writes is sufficient. The app signs ephemeral events with throwaway keys using [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md). The encrypted offer and answer carry the WebRTC session descriptions, including network candidates.
+- Relays can see the IP address connecting to them, the room topic and public key exchange, event timing and encrypted content. They may log those. STUN servers also see the requesting address. The two players learn each other’s network addresses. Only share the code with someone you trust.
 - The players close relay connections when the direct WebRTC data channel opens. Only control messages and matching information go over that channel. Audio, paths, tags and the local cache stay on the card. Comparison uses room-specific HMAC-SHA-256 tokens. A peer can infer counts and test guesses for content it knows. Playing a single song discloses its byte count and a token for that song to the guest.
 - Networks that block direct UDP or use incompatible NATs can prevent a connection. There is no TURN or audio streaming fallback. Try a different network. If pairing times out, check both clocks, Wi-Fi and the code.
 - The host estimates the difference between the players’ monotonic clocks with round trips and schedules a future start on both. Q2 Pod exposes elapsed time and seeking in whole seconds. The guest corrects differences of two seconds or more during playback and follows a paused position to the second. Decoder startup and output latency, especially Bluetooth, can still cause an audible offset.

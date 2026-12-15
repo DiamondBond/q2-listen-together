@@ -132,7 +132,7 @@ func TestTwoQ2s(t *testing.T) {
 		t.Fatal(code)
 	}
 	waitFor(t, "host subscribed", func() bool { active, bad, _ := relay.counts(); return active == 1 && bad >= 4 })
-	if !strings.Contains(fmt.Sprint(guest.ask("join", code)), "Joining room") {
+	if !strings.Contains(fmt.Sprint(guest.ask("join", strings.ToLower(code))), "Joining room") {
 		t.Fatal("missing field reply")
 	}
 	waitFor(t, "WebRTC", func() bool { return host.has("Connected") && guest.has("Connected") })

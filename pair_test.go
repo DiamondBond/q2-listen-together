@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,39 +15,101 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/mendsec/cpace"
 )
 
-func TestPrivateIntroduction(t *testing.T) {
-	code := invite()
-	if len(code) != 20 || parseCode(code[:5]+" - "+code[5:]) != code || parseCode(code[1:]) != "" || parseCode(code[1:]+"x") != "" {
-		t.Fatal(code)
+func TestRoomCode(t *testing.T) {
+	for range 100 {
+		code := invite()
+		if len(code) != 5 || parseCode(strings.ToLower(code)) != code {
+			t.Fatal(code)
+		}
 	}
+	for _, bad := range []string{"", "ABCD", "ABCDEF", "A1BCD", "AB CD", "ABCDE1", "00000", "12345678901234567890"} {
+		if parseCode(bad) != "" {
+			t.Fatal("accepted", bad)
+		}
+	}
+	if parseCode(" b7k3m ") != "B7K3M" {
+		t.Fatal("case insensitive entry")
+	}
+}
+
+func TestPrivateIntroduction(t *testing.T) {
+	const code = "B7K3M"
 	key, err := newInvitation(code)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := newInvitation(invite())
+	other, err := newInvitation(code)
 	if err != nil {
 		t.Fatal(err)
 	}
-	desc := intro{"offer", strings.Repeat("1", 32), "candidate for 192.0.2.5"}
+	session := strings.Repeat("1", 32)
+	a, hello, err := cpace.NewInitiator(key.config(code, session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, _ := newInvitation("B7K3N")
+	if wrong.topic != key.topic {
+		t.Fatal("secret characters leaked through the relay filter")
+	}
+	_, badReply, err := cpace.NewResponder(wrong.config("B7K3N", session), hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = a.Finish(badReply); err == nil {
+		t.Fatal("accepted a different code")
+	}
+	a, hello, err = cpace.NewInitiator(key.config(code, session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, reply, err := cpace.NewResponder(other.config(code, session), hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm, guest, err := a.Finish(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := b.Finish(confirm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Finish(confirm); err == nil {
+		t.Fatal("confirmation replay")
+	}
+	if key.unlock(guest, "wrong signer") == nil {
+		t.Fatal("identity not bound")
+	}
+	if key.unlock(guest, fmt.Sprintf("%x", other.config(code, session).AD)) != nil ||
+		other.unlock(host, fmt.Sprintf("%x", key.config(code, session).AD)) != nil || key.match != other.match {
+		t.Fatal("key agreement")
+	}
+	const sdp = "candidate for 192.0.2.5"
+	desc := key.seal("offer", session, sdp, confirm)
 	frame, err := key.publish(desc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(frame, []byte(desc.SDP)) || bytes.Contains(frame, []byte(code)) {
+	if bytes.Contains(desc.Body, []byte(sdp)) || bytes.Contains(frame, []byte(sdp)) {
 		t.Fatal("visible invitation")
 	}
 	wire := bytes.Replace(frame, []byte(`["EVENT",`), []byte(`["EVENT","q2",`), 1)
-	if got, ok := key.read(wire, "offer"); !ok || got != desc {
+	got, ok := other.read(wire, "offer")
+	if !ok {
 		t.Fatal("valid event rejected")
 	}
-	if _, ok := key.read(wire, "answer"); ok {
-		t.Fatal("echo accepted")
+	if plain, err := other.open(got); err != nil || plain != sdp {
+		t.Fatal("wrong SDP")
 	}
-	other.topic = key.topic
-	if _, ok := other.read(wire, "offer"); ok {
-		t.Fatal("wrong code accepted")
+	got.Body[0] ^= 1
+	if _, err := other.open(got); err == nil {
+		t.Fatal("tampered SDP")
+	}
+	if _, ok := other.read(wire, "answer"); ok {
+		t.Fatal("echo accepted")
 	}
 	for _, field := range []string{"sig", "content", "id", "pubkey"} {
 		bad := bytes.Replace(wire, []byte(`"`+field+`":"`), []byte(`"`+field+`":"X`), 1)
@@ -155,4 +218,41 @@ func TestCancelPair(t *testing.T) {
 		t.Fatal("cancel stalled")
 	}
 	waitFor(t, "close", func() bool { clients, _, _ := r.counts(); return clients == 0 })
+}
+
+func TestWrongCodeExposesNoSDP(t *testing.T) {
+	n, r := testNetwork(t)
+	host, guest := newDevice(t, n), newDevice(t, n)
+	host.ask("host")
+	code := host.ask("menu").Rows[0].Title
+	waitFor(t, "subscription", func() bool { active, _, _ := r.counts(); return active == 1 })
+	wrong := code[:4] + "A"
+	if wrong == code {
+		wrong = code[:4] + "B"
+	}
+	guest.ask("join", strings.ToLower(wrong))
+	waitFor(t, "code rejection", func() bool { return guest.has("Codes did not match") })
+	if host.has("Connected") || len(host.loaded())+len(guest.loaded()) != 0 {
+		t.Fatal("wrong code paired")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, line := range bytes.Split(bytes.ReplaceAll(r.traffic.Bytes(), []byte("]["), []byte("]\n[")), []byte("\n")) {
+		var frame []json.RawMessage
+		if json.Unmarshal(line, &frame) != nil {
+			t.Fatal("bad relay frame")
+		}
+		if string(frame[0]) != `"EVENT"` {
+			continue
+		}
+		var e envelope
+		var v intro
+		if json.Unmarshal(frame[1], &e) != nil {
+			t.Fatal("bad event")
+		}
+		wire, err := base64.StdEncoding.DecodeString(e.Content)
+		if err != nil || json.Unmarshal(wire, &v) != nil || len(v.Body) != 0 || (v.Role != "hello" && v.Role != "reply") {
+			t.Fatal("SDP sent before confirmation")
+		}
+	}
 }

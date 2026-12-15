@@ -57,6 +57,9 @@ def licenses():
     for entry in sorted(set(modules.splitlines())):
         name, directory = entry.split(' ', 1)
         notice = (pathlib.Path(directory)/'LICENSE').read_text()
+        extra = pathlib.Path(directory)/'NOTICE'
+        if extra.is_file():
+            notice += '\n' + extra.read_text()
         notices.setdefault(notice, []).append(name)
     for notice, names in notices.items():
         parts.extend([*names, notice])
