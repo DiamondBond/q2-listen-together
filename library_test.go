@@ -12,6 +12,20 @@ import (
 	"testing"
 )
 
+func TestMovedCache(t *testing.T) {
+	d := newDevice(t, network{})
+	t.Setenv("Q2_APP_DIR", "/mnt/mmc/.q2/apps/listen-together")
+	if err := os.MkdirAll(filepath.Join(d.dir, ".q2/apps/listen-together"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := song{"track.mp3", 10, 42}
+	id := strings.Repeat("a", 64)
+	saveCache(t.Context(), d.root, []song{s}, map[song]string{s: id})
+	if readCache(d.root)[s] != id || cachePath() != ".q2/apps/listen-together/hashes.tsv" {
+		t.Fatal("relocated cache missing")
+	}
+}
+
 func TestCacheAndCardBoundary(t *testing.T) {
 	d := newDevice(t, network{})
 	for _, name := range []string{"../foo.mp3", "/mnt/mmc/song.wav", "a/../../song.flac", "a\nb.mp3", "x/.hidden/track.mp3", "x.m3u", ".app/secret.flac"} {

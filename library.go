@@ -20,7 +20,6 @@ import (
 
 const (
 	cardPrefix = "/mnt/mmc/"
-	cacheName  = ".listen-together/hashes.tsv"
 	maxSongs   = 30000
 	batchSize  = 80
 )
@@ -117,10 +116,18 @@ func digestFile(ctx context.Context, root *os.Root, s song) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// Cache paths stay relative to the open card root.
+func cachePath() string {
+	if dir, ok := strings.CutPrefix(os.Getenv("Q2_APP_DIR"), cardPrefix); ok && fs.ValidPath(dir) {
+		return path.Join(dir, "hashes.tsv")
+	}
+	return ".listen-together/hashes.tsv"
+}
+
 // A cache entry is only a discovery hint. Re-read both files before playback.
 func readCache(root *os.Root) map[song]string {
 	cache := make(map[song]string)
-	f, err := root.Open(cacheName)
+	f, err := root.Open(cachePath())
 	if err != nil {
 		return cache
 	}
@@ -139,6 +146,7 @@ func readCache(root *os.Root) map[song]string {
 }
 
 func saveCache(ctx context.Context, root *os.Root, songs []song, cache map[song]string) {
+	cacheName := cachePath()
 	tmp := cacheName + ".new"
 	root.Remove(tmp)
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
