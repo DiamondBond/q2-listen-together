@@ -32,7 +32,7 @@ Either player can cancel. A cancelled or disconnected transfer removes the parti
 
 The file must match byte for byte, including embedded art and tags. Different encodings or tag edits produce different hashes. The players skip hidden folders, links, playlists and non-music files. The scan covers up to 30,000 music files per card. CUE segments and streaming sources are outside the player interface used here.
 
-The full comparison starts after both people opt in. First the players compare keyed file sizes. Only files with a possible match need a SHA-256 pass. The first scan can take time on a large card. Completed comparisons cache hashes locally in `.listen-together/hashes.tsv` using path, size and modification time. To force a new scan, leave the room, remove that file over USB and pair again. Each player reads the selected song again before a shared start. A stale cache entry cannot authorize playback.
+The full comparison starts after both people opt in. First the players compare keyed file sizes. Only files with a possible match need a SHA-256 pass. The first scan can take time on a large card. Each player caches hashes by path, size and modification time in `.q2/apps/listen-together/hashes.tsv`, or in `.listen-together/hashes.tsv` before Q2 Pod moves the app. To force a new scan, leave the room, remove that file over USB and pair again. Each player reads the selected song again before a shared start. A stale cache entry cannot authorize playback.
 
 ## Connections and privacy
 
